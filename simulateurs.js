@@ -249,6 +249,26 @@
   // Exposé pour que les calculatrices fiscales (app.js) puissent aussi exporter
   window.MKPExport = { addExportButtons, collectHypotheses, Export };
 
+  // Tableau « TRI et gain en capital » selon l'année de revente (10 / 15 / 20 / 25 ans)
+  function triGainHorizons(P, regimes) {
+    // regimes : [{reg, label}] — une ou plusieurs lignes (ex. SCI IR vs IS)
+    const hs = [10, 15, 20, 25];
+    const rows = [], xl = [];
+    regimes.forEach(({ reg, label }) => {
+      const R = hs.map(h => immoScenario(P, reg, h));
+      const pfx = regimes.length > 1 ? label + ' — ' : '';
+      rows.push([pfx + 'TRI du projet', ...R.map(r => r.tri == null ? 'n/a' : p2(r.tri * 100))]);
+      xl.push([pfx + 'TRI du projet', ...R.map(r => r.tri == null ? 'n/a' : p2(r.tri * 100))]);
+      rows.push([pfx + 'Gain net en capital', ...R.map(r => e0(r.gainNet))]);
+      xl.push([pfx + 'Gain net en capital', ...R.map(r => Math.round(r.gainNet))]);
+    });
+    return {
+      kind: 'fisc', title: 'TRI et gain en capital selon l\'année de revente',
+      head: ['Scénario de revente', '10 ans', '15 ans', '20 ans', '25 ans'],
+      rows, xl: { data: xl }
+    };
+  }
+
   // Construit les 2 tableaux annuels (fiscal + trésorerie) d'un scénario immobilier
   function immoExportTables(R, label, opts) {
     const eN = n => e0(n);
@@ -276,6 +296,14 @@
       xl: { data: R.cashRows.map(d => [d[0], d[1], d[2], d[3], d[4], d[5], d[6]]), fcol: { 6: '=RC[-5]-RC[-4]-RC[-3]-RC[-2]+RC[-1]' }, sum: true,
         extra: [['Revente (an ' + N + ')', R.sv, (R.crd > 0 ? -R.crd : 0), '', '', -R.pvTax, R.saleNet], ['Flux net an ' + N + ' (base du TRI)', '', '', '', '', '', lastOp + R.saleNet]] }
     };
+    const sumCh = d => d[1] + d[2] + d[3] + d[4] + d[5] + d[6] + d[7] + d[8] + d[9];
+    const charges = {
+      kind: 'fisc',
+      title: pre + 'Détail des charges par nature (= Total charges d\'exploitation, hors intérêts)',
+      head: ['An', 'Gestion', 'Assurance PNO', 'Travaux', 'Charges non récup.', 'Assurance emprunteur', 'Frais banc./compta', 'CRL', 'Taxe foncière', 'Autres', '= Total charges'],
+      rows: (R.chargeRows || []).map(d => [String(d[0]), eN(d[1]), eN(d[2]), eN(d[3]), eN(d[4]), eN(d[5]), eN(d[6]), eN(d[7]), eN(d[8]), eN(d[9]), eN(sumCh(d))]),
+      xl: { data: (R.chargeRows || []).map(d => [d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], sumCh(d)]), fcol: { 10: '=RC[-9]+RC[-8]+RC[-7]+RC[-6]+RC[-5]+RC[-4]+RC[-3]+RC[-2]+RC[-1]' }, sum: true }
+    };
     const amort = {
       kind: 'amort',
       title: 'Tableau d\'amortissement de l\'emprunt',
@@ -283,7 +311,7 @@
       rows: (R.amortRows || []).map(d => [String(d[0]), eN(d[1]), eN(d[2]), eN(d[3]), eN(d[4]), eN(d[5])]),
       xl: { data: (R.amortRows || []).map(d => [d[0], d[1], d[2], d[3], d[4], d[5]]), fcol: { 2: '=RC[1]+RC[2]', 5: '=RC[-4]-RC[-1]' } }
     };
-    return (opts && opts.noAmort) ? [fisc, cash] : [fisc, cash, amort];
+    return (opts && opts.noAmort) ? [fisc, charges, cash] : [fisc, charges, cash, amort];
   }
 
   /* ---------- moteurs partagés (validés au centime) ---------- */
@@ -835,6 +863,10 @@
     sheet.append(field('Frais de gestion (% du loyer)', pctInput(pfx + '-gest', compare ? '6' : '12')));
     sheet.append(field('Travaux / an (% du loyer)', pctInput(pfx + '-trav', '0'), 'Moyenne lissée. Les gros postes ponctuels (toiture, ravalement) ne sont pas modélisés année par année.'));
     sheet.append(field('Assurance PNO annuelle', moneyInput(pfx + '-pno', compare ? '1200' : '150')));
+    sheet.append(field('Charges non récupérables (% du loyer)', pctInput(pfx + '-cnr', '0'), 'Charges de copropriété non refacturables au locataire (déductibles).'));
+    sheet.append(field('Frais bancaires et comptables / an', moneyInput(pfx + '-fbc', '0'), 'Frais de tenue de compte, expert-comptable (SCI)…'));
+    sheet.append(field('CRL — contribution sur les revenus locatifs (% du loyer)', pctInput(pfx + '-crl', '0'), '2,5 % des loyers pour les SCI à l\'IS détenant un immeuble achevé depuis plus de 15 ans.'));
+    sheet.append(field('Autres charges / an', moneyInput(pfx + '-autre', '0')));
     const cT = el('div', { class: 'card' }, [el('label', { class: 'field-label' }, 'TMI (régime IR)')]);
     cT.append(selectField(pfx + '-tmi', TMI_OPTS, compare ? '30' : '41')); sheet.append(cT);
     sheet.append(field('Prélèvements sociaux', pctInput(pfx + '-ps', compare ? '17' : '17,2')));
@@ -863,6 +895,7 @@
         prix: gv(pfx + '-prix'), rdt: gv(pfx + '-rdt') / 100, irl: gv(pfx + '-irl') / 100, reval: gv(pfx + '-reval') / 100,
         emp: gv(pfx + '-emp'), taux: gv(pfx + '-taux') / 100, dc: Math.max(1, Math.round(gv(pfx + '-dc'))), hold: Math.max(1, Math.round(gv(pfx + '-hold'))),
         tf: gv(pfx + '-tf'), gest: gv(pfx + '-gest') / 100, trav: gv(pfx + '-trav') / 100, pno: gv(pfx + '-pno'),
+        chargesNR: gv(pfx + '-cnr') / 100, fraisBanc: gv(pfx + '-fbc'), crl: gv(pfx + '-crl') / 100, autreCharge: gv(pfx + '-autre'),
         tmi: gv(pfx + '-tmi') / 100, ps: gv(pfx + '-ps') / 100, amDuree: Math.max(1, Math.round(gv(pfx + '-am'))),
         typeBien: gvSel(pfx + '-tb'), tauxDMTO: parseFloat(gvSel(pfx + '-dmto')), debours: gv(pfx + '-deb'),
         adi: gv(pfx + '-adi') / 100, adiMode: gvSel(pfx + '-adimode'), vac: gv(pfx + '-vac') / 100,
@@ -897,7 +930,7 @@
         if (reg === 'deficit') note = 'Déficit foncier : les travaux éligibles saisis (hors intérêts) s\'imputent sur les revenus fonciers, l\'excédent sur le revenu global ≤ 10 700 €/an (report des surplus). ' + note;
         simRender(sheet, {
           title: 'Résultats',
-          exportTables: immoExportTables(R),
+          exportTables: [triGainHorizons(P, [{ reg, label: '' }])].concat(immoExportTables(R)),
           rows: rows,
           total: ['Gain net total', e0(R.gainNet)],
           note: note
@@ -921,7 +954,7 @@
         if (!IS.distribApplied) note = '⚠️ Comparaison non homogène : le produit de cession IS est conservé dans la société, non disponible pour l\'associé sans imposition supplémentaire (PFU 31,4 %). Le gain net IS affiché est une valeur bloquée en société, pas du cash disponible. ' + note;
         simRender(sheet, {
           title: 'Comparaison (IR / IS)',
-          exportTables: immoExportTables(IR, 'SCI à l\'IR').concat(immoExportTables(IS, 'SCI à l\'IS', { noAmort: true })),
+          exportTables: [triGainHorizons(P, [{ reg: 'rf', label: 'SCI à l\'IR' }, { reg: 'sci_is', label: 'SCI à l\'IS' }])].concat(immoExportTables(IR, 'SCI à l\'IR')).concat(immoExportTables(IS, 'SCI à l\'IS', { noAmort: true })),
           charts: [{ title: 'TRI selon l\'année de cession', draw: cv => lineChart(cv, { n: maxY + 1, x0: 1, marker: P.hold, zero: false, euro: false, series: [{ data: [0].concat(tIR), color: '#262A41' }, { data: [0].concat(tIS), color: '#C9A24B' }] }), legend: '— SCI à l\'IR · — SCI à l\'IS · - - détention retenue' }],
           rows: rows,
           total: ['Régime le plus favorable', 'SCI à l\'' + better + '  (+' + e0(Math.abs(IS.gainNet - IR.gainNet)) + ')'],
@@ -949,15 +982,19 @@
     const loyerY = y => loyerBase * Math.pow(1 + P.irl, y - 1);
     // Prime d'assurance emprunteur : sur capital initial (constante) ou capital restant dû en début d'année (dégressive)
     const primeADI = y => { if (y > P.dc) return 0; const base = P.adiMode === 'crd' ? (y <= 1 ? P.emp : crd(y - 1)) : P.emp; return base * (P.adi || 0); };
-    const chExplY = y => { const lo = loyerY(y); return P.tf * Math.pow(1.01, y - 1) + P.pno * Math.pow(1.01, y - 1) + lo * (P.gest + P.trav) + primeADI(y); };
+    const chExplY = y => { const lo = loyerY(y), infl = Math.pow(1.01, y - 1); return (P.tf + P.pno + (P.fraisBanc || 0) + (P.autreCharge || 0)) * infl + lo * (P.gest + P.trav + (P.chargesNR || 0) + (P.crl || 0)) + primeADI(y); };
     const amImmo = regime === 'jeanbrun' ? Math.min(0.8 * P.prix * jbDict.taux, jbDict.plafond) : coutTotal * 0.8 / P.amDuree, isSeuil = 42500, isReduit = 0.15, isTaux = 0.25;
     const isOn = x => x <= 0 ? 0 : Math.min(x, isSeuil) * isReduit + Math.max(x - isSeuil, 0) * isTaux;
     let stock = 0, cumAm = 0, cumAmLoc = 0, amStock = 0, deficitRep = 0;
     const apport = Math.max(coutTotal - P.emp, 0);
     const cf = [-apport]; let somE = 0, saleNet = 0, gainBrut = 0, pvTax = 0, boniDistrib = 0, distribTax = 0;
-    const fiscalRows = [], cashRows = []; let svFinal = 0, crdFinal = 0;
+    const fiscalRows = [], cashRows = [], chargeRows = []; let svFinal = 0, crdFinal = 0;
     for (let y = 1; y <= holdY; y++) {
       const annY = y <= P.dc ? annuite : 0, loyer = loyerY(y), chExpl = chExplY(y), interets = yint(y);
+      const infl = Math.pow(1.01, y - 1);
+      const chTf = P.tf * infl, chPno = P.pno * infl, chGest = loyer * P.gest, chTrav = loyer * P.trav, chAdi = primeADI(y);
+      const chCnr = loyer * (P.chargesNR || 0), chCrl = loyer * (P.crl || 0), chFbc = (P.fraisBanc || 0) * infl, chAutre = (P.autreCharge || 0) * infl;
+      chargeRows.push([y, chGest, chPno, chTrav, chCnr, chAdi, chFbc, chCrl, chTf, chAutre]);
       const resFonc = loyer - chExpl - interets; let impot = 0, sciBase = 0, amortYear = 0, chargesDed = chExpl;
       if (regime === 'rf') impot = -resFonc * (P.tmi + P.ps);
       else if (regime === 'malraux') impot = -resFonc * (P.tmi + P.ps) + (y <= 3 ? P.prix * 0.5 * 0.30 / 3 : 0);
@@ -1060,7 +1097,7 @@
       cf.push(net);
     }
     const amortRows = []; { let cdeb = P.emp; for (let y = 1; y <= P.dc; y++) { const it = yint(y), cfin = crd(y), cr = cdeb - cfin; amortRows.push([y, cdeb, cr + it, it, cr, cfin]); cdeb = cfin; } }
-    return { tri: irr(cf), effort: somE / holdY / 12, saleNet, gainBrut, pvTax, boniDistrib, distribTax, distribApplied: regime === 'sci_is' && P.distributionCession !== 'non', gainNet: cf.reduce((a, c) => a + c, 0), sv: svFinal, crd: crdFinal, frais, apport, fiscalRows, cashRows, amortRows };
+    return { tri: irr(cf), effort: somE / holdY / 12, saleNet, gainBrut, pvTax, boniDistrib, distribTax, distribApplied: regime === 'sci_is' && P.distributionCession !== 'non', gainNet: cf.reduce((a, c) => a + c, 0), sv: svFinal, crd: crdFinal, frais, apport, fiscalRows, cashRows, chargeRows, amortRows };
   }
 
   /* ---------- Liberté financière : capital nécessaire pour un revenu net souhaité, net de la fiscalité des retraits ----------
