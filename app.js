@@ -241,6 +241,15 @@ const State = { user: null };
 /* ============================================================
    MOTEUR DE CALCUL  (barèmes France 2025)
    ============================================================ */
+// Construit un tableau « cascade » de calcul (PDF + Excel avec formules vivantes).
+// Chaque ligne : [libellé, montant affiché (PDF), cellule Excel (nombre OU {f:'=R[-1]C…', v:valeur}), texte « Calcul »].
+function cascadeTable(title, casc) {
+  return {
+    kind: 'casc', title, head: ['Étape', 'Montant', 'Calcul'],
+    rows: casc.map(r => [r[0], r[1], r[3]]),
+    xl: { data: casc.map(r => [r[0], r[2], r[3]]) }
+  };
+}
 const Calc = {
 
   /* ---- 990 I : primes versées avant 70 ans, après 13/10/1998 ----
@@ -269,8 +278,24 @@ const Calc = {
       rows.push([pfx + 'Taxe 20% (≤ 700 000 €)', eur(t20 * 0.20)]);
       if (t31 > 0) rows.push([pfx + 'Taxe 31,25% (> 700 000 €)', eur(t31 * 0.3125)]);
     });
+    let exportTables;
+    if (!multi) {
+      const cap = list[0].capital || 0, base = vieGeneration ? cap * 0.80 : cap;
+      const afterAbat = Math.max(0, base - abattement), t20 = Math.min(afterAbat, 700000), t31 = Math.max(0, afterAbat - 700000), tax = t20 * 0.20 + t31 * 0.3125;
+      const casc = [['Capitaux versés au bénéficiaire', eur(cap), cap, 'saisis']];
+      let baseIdx = 0;
+      if (vieGeneration) { casc.push(['Base après abattement vie-génération (−20 %)', eur(base), { f: '=R[-1]C*0.8', v: base }, '80 % des capitaux']); baseIdx = 1; }
+      casc.push(['− Abattement (152 500 € / bénéficiaire)', '− ' + eur(abattement), abattement, 'par bénéficiaire']);
+      casc.push(['= Assiette taxable', eur(afterAbat), { f: '=MAX(0,R[' + (baseIdx - casc.length) + ']C-R[-1]C)', v: afterAbat }, 'base − abattement']);
+      const aIdx = casc.length - 1;
+      casc.push(['Taxe 20 % (≤ 700 000 €)', eur(t20 * 0.20), { f: '=MIN(R[' + (aIdx - casc.length) + ']C,700000)*0.2', v: t20 * 0.20 }, '20 % × min(assiette, 700 000 €)']);
+      if (t31 > 0) casc.push(['Taxe 31,25 % (> 700 000 €)', eur(t31 * 0.3125), { f: '=MAX(0,R[' + (aIdx - casc.length) + ']C-700000)*0.3125', v: t31 * 0.3125 }, '31,25 % × (assiette − 700 000 €)']);
+      casc.push(['= Prélèvement total', eur(tax), { f: t31 > 0 ? '=R[-2]C+R[-1]C' : '=R[-1]C', v: tax }, t31 > 0 ? 'taxe 20 % + taxe 31,25 %' : 'taxe 20 %']);
+      casc.push(['Net transmis au bénéficiaire', eur(cap - tax), { f: '=R[' + (0 - casc.length) + ']C-R[-1]C', v: cap - tax }, 'capitaux − prélèvement']);
+      exportTables = [cascadeTable('Assurance-vie 990 I — étape par étape', casc)];
+    }
     return {
-      rows,
+      rows, exportTables,
       total: ['Prélèvement total', eur(totalTax)],
       net: ['Net transmis ' + (multi ? 'aux bénéficiaires' : 'au bénéficiaire'), eur(totalCap - totalTax)],
       note: "Art. 990 I CGI — abattement de 152 500 € PAR bénéficiaire ; 20% jusqu'à 700 000 € de part taxable puis 31,25%, appliqués par bénéficiaire. Primes versées avant 70 ans et après le 13/10/1998. Hors prélèvements sociaux (17,2%)."
@@ -295,8 +320,19 @@ const Calc = {
       rows.push([`Bénéf. ${i + 1} (${LIENS[b.lien]}) — part taxable`, eur(taxableB)]);
       rows.push([`Bénéf. ${i + 1} — droits dus`, eur(tax)]);
     });
+    let exportTables;
+    if (beneficiaires.length === 1) {
+      const casc = [
+        ['Capitaux transmis (primes après 70 ans)', eur(totalPrimes), totalPrimes, 'saisis'],
+        ['− Abattement global', '− ' + eur(abatGlobal), abatGlobal, '30 500 € (tous bénéficiaires confondus)'],
+        ['= Part taxable', eur(taxableGlobal), { f: '=MAX(0,R[-2]C-R[-1]C)', v: taxableGlobal }, 'primes − abattement'],
+        [`Droits de succession (${LIENS[beneficiaires[0].lien]})`, eur(taxTotal), taxTotal, 'barème progressif art. 777 selon le lien'],
+        ['Net transmis', eur(totalPrimes - taxTotal), { f: '=R[-4]C-R[-1]C', v: totalPrimes - taxTotal }, 'primes − droits'],
+      ];
+      exportTables = [cascadeTable('Assurance-vie 757 B — étape par étape', casc)];
+    }
     return {
-      rows,
+      rows, exportTables,
       total: ['Droits de succession totaux', eur(taxTotal)],
       net: ['Net transmis', eur(totalPrimes - taxTotal)],
       note: "Art. 757 B CGI — primes versées après 70 ans. Seules les primes sont taxées (les intérêts sont exonérés). Abattement global de 30 500 € puis barème des droits de succession (art. 777)."
@@ -321,32 +357,42 @@ const Calc = {
   rachat({ duree, produits, tmi, situation, abattementUtilise = true, primesApres2017 }) {
     const abat = situation === 'couple' ? 9200 : 4600;
     const rows = [];
-    let impot;
+    let impot, casc;
+    const ps = produits * 0.172;
     if (duree >= 8) {
       const abattement = abattementUtilise ? Math.min(produits, abat) : 0;
       const taxable = Math.max(0, produits - abattement);
-      // après 27/09/2017 : 7,5% (jusqu'à 150k€ de primes) sinon 12,8% — simplifié à 7,5%
-      const tauxPFU = primesApres2017 ? 0.075 : 0.075;
-      impot = taxable * tauxPFU;
+      impot = taxable * 0.075;   // après 8 ans : 7,5 % (fraction de primes ≤ 150 000 €)
       rows.push(['Produits imposables', eur(produits)]);
       rows.push([`Abattement annuel (${situation === 'couple' ? 'couple' : 'seul'})`, '– ' + eur(abattement)]);
       rows.push(['Assiette taxable', eur(taxable)]);
       rows.push(['Prélèvement (7,5%)', eur(impot)]);
+      casc = [
+        ['Produits imposables', eur(produits), produits, 'saisis'],
+        [`− Abattement annuel (${situation === 'couple' ? 'couple' : 'seul'})`, '− ' + eur(abattement), abattement, 'min(produits, ' + eur(abat) + ')'],
+        ['= Assiette taxable', eur(taxable), { f: '=MAX(0,R[-2]C-R[-1]C)', v: taxable }, 'produits − abattement'],
+        ['Prélèvement (7,5 %)', eur(impot), { f: '=R[-1]C*0.075', v: impot }, '7,5 % × assiette'],
+        ['Prélèvements sociaux (17,2 %)', eur(ps), { f: '=R[-4]C*0.172', v: ps }, '17,2 % × produits'],
+        ['= Imposition totale', eur(impot + ps), { f: '=R[-2]C+R[-1]C', v: impot + ps }, 'prélèvement + PS'],
+        ['Produits nets perçus', eur(produits - impot - ps), { f: '=R[-6]C-R[-1]C', v: produits - impot - ps }, 'produits − imposition'],
+      ];
     } else {
-      // avant 8 ans : PFU 12,8% (ou PFL historique selon ancienneté). On retient le PFU.
-      const tauxPFU = 0.128;
-      impot = produits * tauxPFU;
+      impot = produits * 0.128;   // avant 8 ans : PFU 12,8 %
       rows.push(['Produits imposables', eur(produits)]);
       rows.push(['Prélèvement forfaitaire (12,8%)', eur(impot)]);
-      if (tmi > 0) {
-        const altIR = produits * (tmi / 100);
-        rows.push([`Option barème IR (TMI ${tmi}%)`, eur(altIR)]);
-      }
+      if (tmi > 0) rows.push([`Option barème IR (TMI ${tmi}%)`, eur(produits * (tmi / 100))]);
+      casc = [
+        ['Produits imposables', eur(produits), produits, 'saisis'],
+        ['Prélèvement forfaitaire (12,8 %)', eur(impot), { f: '=R[-1]C*0.128', v: impot }, '12,8 % × produits'],
+        ['Prélèvements sociaux (17,2 %)', eur(ps), { f: '=R[-2]C*0.172', v: ps }, '17,2 % × produits'],
+        ['= Imposition totale', eur(impot + ps), { f: '=R[-2]C+R[-1]C', v: impot + ps }, 'prélèvement + PS'],
+        ['Produits nets perçus', eur(produits - impot - ps), { f: '=R[-4]C-R[-1]C', v: produits - impot - ps }, 'produits − imposition'],
+      ];
     }
-    const ps = produits * 0.172;
     rows.push(['Prélèvements sociaux (17,2%)', eur(ps)]);
     return {
       rows,
+      exportTables: [cascadeTable('Rachat assurance-vie — étape par étape', casc)],
       total: ['Imposition totale (IR + PS)', eur(impot + ps)],
       net: ['Produits nets perçus', eur(produits - impot - ps)],
       note: "Estimation. Avant 8 ans : PFU 12,8%. Après 8 ans : 7,5% après abattement annuel (4 600 € seul / 9 200 € couple) pour la fraction de primes ≤ 150 000 €, 12,8% au-delà. Prélèvements sociaux 17,2%."
@@ -356,6 +402,11 @@ const Calc = {
   /* ---- Intérêts simples ---- */
   interetsSimples({ capital, taux, jours, base }) {
     const interets = capital * (taux / 100) * (jours / base);
+    const casc = [
+      ['Capital placé', eur(capital), capital, 'saisi'],
+      ['Intérêts', eur(interets), { f: '=R[-1]C*' + (taux / 100) + '*' + (jours / base), v: interets }, 'C × ' + pct(taux) + ' × ' + jours + '/' + base],
+      ['= Valeur acquise', eur(capital + interets), { f: '=R[-2]C+R[-1]C', v: capital + interets }, 'capital + intérêts'],
+    ];
     return {
       rows: [
         ['Capital placé', eur(capital)],
@@ -363,6 +414,7 @@ const Calc = {
         ['Durée', `${jours} jours / ${base}`],
         ['Intérêts', eur(interets)],
       ],
+      exportTables: [cascadeTable('Intérêts simples — étape par étape', casc)],
       total: ['Valeur acquise', eur(capital + interets)],
       note: "Intérêts simples : I = C × t × (n / base)."
     };
@@ -543,6 +595,13 @@ Object.assign(Calc, {
 
     const impotNet = Math.max(0, impotBrut - decote);
     const tauxMoyen = revenuImposable > 0 ? impotNet / revenuImposable * 100 : 0;
+    const casc = [
+      ['Revenu net imposable', eur(revenuImposable), revenuImposable, 'saisi'],
+      [`Quotient familial (${parts} parts)`, eur(quotient), { f: '=R[-1]C/' + parts, v: quotient }, 'revenu / ' + parts + ' parts'],
+      [`Impôt brut (barème ${annee})`, eur(impotBrut), impotBrut, plafonne ? 'barème progressif, avantage QF plafonné à ' + eur(plafond) : 'barème progressif appliqué au quotient × parts'],
+      ['− Décote', '− ' + eur(decote), decote, decote > 0 ? 'décote (revenus modestes)' : 'non applicable'],
+      ['= Impôt net sur le revenu', eur(impotNet), { f: '=MAX(0,R[-2]C-R[-1]C)', v: impotNet }, 'impôt brut − décote'],
+    ];
     return {
       rows: [
         ['Revenu net imposable', eur(revenuImposable)],
@@ -554,6 +613,7 @@ Object.assign(Calc, {
         decote > 0 ? ['Décote', '– ' + eur(decote)] : null,
         ['Taux moyen', pct(tauxMoyen)],
       ].filter(Boolean),
+      exportTables: [cascadeTable('Impôt sur le revenu — étape par étape', casc)],
       total: ['Impôt net sur le revenu', eur(impotNet)],
       note: `Barème progressif ${annee}. Plafonnement du quotient familial (${plafondDP} €/demi-part) et décote appliqués. Hors cas particuliers (parent isolé case T, invalidité, ancien combattant) et réductions/crédits d'impôt.`
     };
@@ -562,22 +622,21 @@ Object.assign(Calc, {
   /* ---- CEHR ---- */
   cehr({ situation, rfr }) {
     const couple = situation !== 'seul';
-    let tax = 0; const rows = [['Revenu fiscal de référence', eur(rfr)]];
-    if (couple) {
-      const t3 = Math.max(0, Math.min(rfr, 1000000) - 500000);
-      const t4 = Math.max(0, rfr - 1000000);
-      tax = t3 * 0.03 + t4 * 0.04;
-      if (t3 > 0) rows.push(['3% (500 000 → 1 000 000 €)', eur(t3 * 0.03)]);
-      if (t4 > 0) rows.push(['4% (> 1 000 000 €)', eur(t4 * 0.04)]);
-    } else {
-      const t3 = Math.max(0, Math.min(rfr, 500000) - 250000);
-      const t4 = Math.max(0, rfr - 500000);
-      tax = t3 * 0.03 + t4 * 0.04;
-      if (t3 > 0) rows.push(['3% (250 000 → 500 000 €)', eur(t3 * 0.03)]);
-      if (t4 > 0) rows.push(['4% (> 500 000 €)', eur(t4 * 0.04)]);
-    }
+    const s1 = couple ? 500000 : 250000, s2 = couple ? 1000000 : 500000;
+    const t3 = Math.max(0, Math.min(rfr, s2) - s1), t4 = Math.max(0, rfr - s2);
+    const tax = t3 * 0.03 + t4 * 0.04;
+    const rows = [['Revenu fiscal de référence', eur(rfr)]];
+    if (t3 > 0) rows.push([`3% (${eur(s1)} → ${eur(s2)})`, eur(t3 * 0.03)]);
+    if (t4 > 0) rows.push([`4% (> ${eur(s2)})`, eur(t4 * 0.04)]);
+    const casc = [
+      ['Revenu fiscal de référence', eur(rfr), rfr, 'saisi'],
+      [`Tranche 3 % (${eur(s1)} → ${eur(s2)})`, eur(t3 * 0.03), { f: '=MAX(0,MIN(R[-1]C,' + s2 + ')-' + s1 + ')*0.03', v: t3 * 0.03 }, '3 % × fraction du RFR dans la tranche'],
+      [`Tranche 4 % (> ${eur(s2)})`, eur(t4 * 0.04), { f: '=MAX(0,R[-2]C-' + s2 + ')*0.04', v: t4 * 0.04 }, '4 % × fraction du RFR au-delà'],
+      ['= CEHR due', eur(tax), { f: '=R[-2]C+R[-1]C', v: tax }, 'somme des tranches'],
+    ];
     return {
       rows,
+      exportTables: [cascadeTable('CEHR — étape par étape', casc)],
       total: ['CEHR due', eur(tax)],
       note: "Contribution exceptionnelle sur les hauts revenus (art. 223 sexies CGI). Seuils : 250 000 €/500 000 € (seul), 500 000 €/1 000 000 € (couple). Hors mécanisme de lissage."
     };
@@ -592,20 +651,37 @@ Object.assign(Calc, {
       const abattement = montant * 0.40;
       const baseIR = montant - abattement;
       const ir = baseIR * (tmi / 100);
-      // CSG déductible 6,8%
-      const csgDeductible = montant * 0.068 * (tmi / 100);
+      const csgDeductible = montant * 0.068 * (tmi / 100);   // CSG déductible 6,8%
       rows.push(['Abattement 40%', '– ' + eur(abattement)]);
       rows.push(['Base imposable IR', eur(baseIR)]);
       rows.push([`IR (TMI ${tmi}%)`, eur(ir)]);
       rows.push(['Prélèvements sociaux (18,6%)', eur(ps)]);
       rows.push(['Dont CSG déductible récupérée', '– ' + eur(csgDeductible)]);
       const total = ir + ps - csgDeductible;
-      return { rows, total: ['Imposition totale (option barème)', eur(total)], net: ['Dividendes nets', eur(montant - total)], note: "Option barème progressif : abattement de 40%, CSG déductible 6,8%. À comparer avec le PFU." };
+      const casc = [
+        ['Dividendes bruts', eur(montant), montant, 'saisi'],
+        ['− Abattement 40 %', '− ' + eur(abattement), { f: '=R[-1]C*0.4', v: abattement }, '40 % × dividendes'],
+        ['= Base imposable IR', eur(baseIR), { f: '=R[-2]C-R[-1]C', v: baseIR }, 'bruts − abattement'],
+        [`IR (barème, TMI ${tmi} %)`, eur(ir), { f: '=R[-1]C*' + (tmi / 100), v: ir }, 'base × ' + tmi + ' %'],
+        ['Prélèvements sociaux (18,6 %)', eur(ps), { f: '=R[-4]C*0.186', v: ps }, '18,6 % × dividendes bruts'],
+        ['− CSG déductible récupérée', '− ' + eur(csgDeductible), { f: '=R[-5]C*0.068*' + (tmi / 100), v: csgDeductible }, '6,8 % × bruts × TMI'],
+        ['= Imposition totale', eur(total), { f: '=R[-3]C+R[-2]C-R[-1]C', v: total }, 'IR + PS − CSG déductible'],
+        ['Dividendes nets', eur(montant - total), { f: '=R[-7]C-R[-1]C', v: montant - total }, 'bruts − imposition'],
+      ];
+      return { rows, exportTables: [cascadeTable('Dividendes au barème — étape par étape', casc)], total: ['Imposition totale (option barème)', eur(total)], net: ['Dividendes nets', eur(montant - total)], note: "Option barème progressif : abattement de 40%, CSG déductible 6,8%. À comparer avec le PFU." };
     }
     rows.push(['IR forfaitaire (12,8%)', eur(pfu)]);
     rows.push(['Prélèvements sociaux (18,6%)', eur(ps)]);
+    const casc = [
+      ['Dividendes bruts', eur(montant), montant, 'saisi'],
+      ['IR forfaitaire (12,8 %)', eur(pfu), { f: '=R[-1]C*0.128', v: pfu }, '12,8 % × dividendes'],
+      ['Prélèvements sociaux (18,6 %)', eur(ps), { f: '=R[-2]C*0.186', v: ps }, '18,6 % × dividendes'],
+      ['= Flat tax (PFU 31,4 %)', eur(pfu + ps), { f: '=R[-2]C+R[-1]C', v: pfu + ps }, 'IR + PS'],
+      ['Dividendes nets', eur(montant - pfu - ps), { f: '=R[-4]C-R[-1]C', v: montant - pfu - ps }, 'bruts − flat tax'],
+    ];
     return {
       rows,
+      exportTables: [cascadeTable('Dividendes au PFU — étape par étape', casc)],
       total: ['Flat tax (PFU 31,4%)', eur(pfu + ps)],
       net: ['Dividendes nets', eur(montant - pfu - ps)],
       note: "PFU (flat tax) 31,4% (2026) = 12,8% IR + 18,6% PS. Sans abattement. Comparez avec l'option barème si votre TMI est faible."
@@ -619,6 +695,15 @@ Object.assign(Calc, {
     const exces = Math.max(0, (riciSoumises - plafondStd)) + Math.max(0, (riciMajorees - (plafondMajore - plafondStd)));
     const totalRetenu = Math.min(riciSoumises, plafondStd) + Math.min(riciMajorees, plafondMajore - plafondStd) + riciHors;
     const impotApres = Math.max(0, impotBrut - totalRetenu);
+    const retSoum = Math.min(riciSoumises, plafondStd), retMaj = Math.min(riciMajorees, plafondMajore - plafondStd);
+    const casc = [
+      ['Impôt brut', eur(impotBrut), impotBrut, 'saisi'],
+      ['RICI soumises (plafond 10 000 €)', '− ' + eur(retSoum), { f: '=MIN(' + riciSoumises + ',10000)', v: retSoum }, 'min(' + eur(riciSoumises) + ', 10 000 €)'],
+      ['RICI majorées (plafond +8 000 €)', '− ' + eur(retMaj), { f: '=MIN(' + riciMajorees + ',8000)', v: retMaj }, 'min(' + eur(riciMajorees) + ', 8 000 €)'],
+      ['RICI hors plafonnement', '− ' + eur(riciHors), riciHors, 'non plafonnées'],
+      ['= Réductions retenues', eur(totalRetenu), { f: '=R[-3]C+R[-2]C+R[-1]C', v: totalRetenu }, 'somme des réductions retenues'],
+      ['= Impôt après réductions', eur(impotApres), { f: '=MAX(0,R[-5]C-R[-1]C)', v: impotApres }, 'impôt brut − réductions retenues'],
+    ];
     return {
       rows: [
         ['Impôt brut', eur(impotBrut)],
@@ -629,6 +714,7 @@ Object.assign(Calc, {
         exces > 0 ? ['Excédent perdu (plafonné)', eur(exces)] : null,
         ['Réductions effectivement retenues', eur(totalRetenu)],
       ].filter(Boolean),
+      exportTables: [cascadeTable('Plafonnement des niches — étape par étape', casc)],
       total: ['Impôt après réductions', eur(impotApres)],
       note: "Plafonnement global des niches fiscales : 10 000 € (18 000 € avec investissements outre-mer / Sofica). L'excédent au-delà du plafond est perdu."
     };
@@ -639,20 +725,40 @@ Object.assign(Calc, {
     if (pv <= 0) return { rows: [['Moins-value', eur(pv)]], total: ['Imposition', eur(0)], note: "Une moins-value est imputable sur les plus-values de même nature des 10 années suivantes." };
     const ps = pv * 0.186;   // prélèvements sociaux 2026 : 18,6 %
     const rows = [['Plus-value', eur(pv)]];
-    let ir;
+    const irRate = optionBareme ? (tmi / 100) : 0.128;
+    const irLabel = optionBareme ? `IR barème (TMI ${tmi} %)` : 'IR forfaitaire (12,8 %)';
+    const irCalc = optionBareme ? 'base × ' + tmi + ' %' : 'base × 12,8 %';
+    let ir, casc;
     if (departRetraite) {
       const abatFixe = Math.min(pv, 500000);
       const base = Math.max(0, pv - abatFixe);
-      ir = optionBareme ? base * (tmi / 100) : base * 0.128;
+      ir = base * irRate;
       rows.push(['Abattement départ retraite', '– ' + eur(abatFixe)]);
       rows.push(['Base imposable', eur(base)]);
+      casc = [
+        ['Plus-value', eur(pv), pv, 'saisie'],
+        ['− Abattement départ retraite', '− ' + eur(abatFixe), { f: '=MIN(R[-1]C,500000)', v: abatFixe }, 'min(PV, 500 000 €)'],
+        ['= Base imposable', eur(base), { f: '=MAX(0,R[-2]C-R[-1]C)', v: base }, 'PV − abattement'],
+        [irLabel, eur(ir), { f: '=R[-1]C*' + irRate, v: ir }, irCalc],
+        ['Prélèvements sociaux (18,6 %)', eur(ps), { f: '=R[-4]C*0.186', v: ps }, '18,6 % × plus-value'],
+        ['= Imposition totale', eur(ir + ps), { f: '=R[-2]C+R[-1]C', v: ir + ps }, 'IR + PS'],
+        ['Plus-value nette', eur(pv - ir - ps), { f: '=R[-6]C-R[-1]C', v: pv - ir - ps }, 'PV − imposition'],
+      ];
     } else {
-      ir = optionBareme ? pv * (tmi / 100) : pv * 0.128;
+      ir = pv * irRate;
+      casc = [
+        ['Plus-value', eur(pv), pv, 'saisie'],
+        [irLabel, eur(ir), { f: '=R[-1]C*' + irRate, v: ir }, irCalc.replace('base', 'PV')],
+        ['Prélèvements sociaux (18,6 %)', eur(ps), { f: '=R[-2]C*0.186', v: ps }, '18,6 % × plus-value'],
+        ['= Imposition totale', eur(ir + ps), { f: '=R[-2]C+R[-1]C', v: ir + ps }, 'IR + PS'],
+        ['Plus-value nette', eur(pv - ir - ps), { f: '=R[-4]C-R[-1]C', v: pv - ir - ps }, 'PV − imposition'],
+      ];
     }
     rows.push(optionBareme ? [`IR barème (TMI ${tmi}%)`, eur(ir)] : ['IR forfaitaire (12,8%)', eur(ir)]);
     rows.push(['Prélèvements sociaux (18,6%)', eur(ps)]);
     return {
       rows,
+      exportTables: [cascadeTable('Plus-value mobilière — étape par étape', casc)],
       total: ['Imposition totale', eur(ir + ps)],
       net: ['Plus-value nette', eur(pv - ir - ps)],
       note: "PFU 31,4% (2026) par défaut. Option barème possible (abattements pour durée de détention si titres acquis avant 2018). Abattement fixe 500 000 € pour départ à la retraite du dirigeant."
@@ -668,20 +774,34 @@ Object.assign(Calc, {
       ['– Déductions fiscales', eur(deductions)],
       ['Résultat fiscal', eur(resultatFiscal)],
     ];
-    if (resultatFiscal <= 0) return { rows, total: ['IS dû', eur(0)], note: "Résultat fiscal déficitaire : pas d'IS, déficit reportable." };
+    const casc = [
+      ['Résultat comptable avant IS', eur(resultatComptable), resultatComptable, 'saisi'],
+      ['+ Réintégrations fiscales', '+ ' + eur(reintegrations), reintegrations, 'saisies'],
+      ['− Déductions fiscales', '− ' + eur(deductions), deductions, 'saisies'],
+      ['= Résultat fiscal', eur(resultatFiscal), { f: '=R[-3]C+R[-2]C-R[-1]C', v: resultatFiscal }, 'comptable + réintégrations − déductions'],
+    ];
+    if (resultatFiscal <= 0) {
+      casc.push(['IS dû', eur(0), 0, 'résultat déficitaire']);
+      return { rows, exportTables: [cascadeTable('Impôt sur les sociétés — étape par étape', casc)], total: ['IS dû', eur(0)], note: "Résultat fiscal déficitaire : pas d'IS, déficit reportable." };
+    }
     let is = 0;
     if (tauxReduit) {
       const t15 = Math.min(resultatFiscal, 42500);
       const t25 = Math.max(0, resultatFiscal - 42500);
       is = t15 * 0.15 + t25 * 0.25;
       rows.push(['IS taux réduit 15% (≤ 42 500 €)', eur(t15 * 0.15)]);
-      if (t25 > 0) rows.push(['IS taux normal 25% (> 42 500 €)', eur(t25 * 0.25)]);
+      casc.push(['IS taux réduit 15 % (≤ 42 500 €)', eur(t15 * 0.15), { f: '=MIN(R[-1]C,42500)*0.15', v: t15 * 0.15 }, '15 % × min(résultat, 42 500 €)']);
+      if (t25 > 0) { rows.push(['IS taux normal 25% (> 42 500 €)', eur(t25 * 0.25)]); casc.push(['IS taux normal 25 % (> 42 500 €)', eur(t25 * 0.25), { f: '=MAX(0,R[-2]C-42500)*0.25', v: t25 * 0.25 }, '25 % × (résultat − 42 500 €)']); }
+      casc.push(['= IS dû', eur(is), { f: (t25 > 0 ? '=R[-2]C+R[-1]C' : '=R[-1]C'), v: is }, t25 > 0 ? 'IS 15 % + IS 25 %' : 'IS à 15 %']);
     } else {
       is = resultatFiscal * 0.25;
       rows.push(['IS taux normal (25%)', eur(is)]);
+      casc.push(['= IS dû (taux normal 25 %)', eur(is), { f: '=R[-1]C*0.25', v: is }, '25 % × résultat fiscal']);
     }
+    casc.push(['Résultat net après IS', eur(resultatFiscal - is), { f: '=R[' + (3 - casc.length) + ']C-R[-1]C', v: resultatFiscal - is }, 'résultat fiscal − IS']);
     return {
       rows,
+      exportTables: [cascadeTable('Impôt sur les sociétés — étape par étape', casc)],
       total: ['IS dû', eur(is)],
       net: ['Résultat net après IS', eur(resultatFiscal - is)],
       note: "Taux normal 25%. Taux réduit PME 15% jusqu'à 42 500 € de bénéfice (CA < 10 M€, capital détenu ≥ 75% par personnes physiques)."
@@ -694,6 +814,13 @@ Object.assign(Calc, {
     const abEffectif = Math.max(0, ab - abattementConsomme);
     const taxable = Math.max(0, montant - abEffectif);
     const droits = baremeDMTG(taxable, lien);
+    const casc = [
+      ['Montant transmis', eur(montant), montant, 'saisi'],
+      ['− Abattement applicable', '− ' + eur(abEffectif), abEffectif, abattementConsomme > 0 ? eur(ab) + ' − ' + eur(abattementConsomme) + ' déjà consommé' : 'selon le lien de parenté'],
+      ['= Part taxable', eur(taxable), { f: '=MAX(0,R[-2]C-R[-1]C)', v: taxable }, 'montant − abattement'],
+      ['Droits de mutation (DMTG)', eur(droits), droits, 'barème progressif art. 777 sur la part taxable'],
+      ['Net transmis', eur(montant - droits), { f: '=R[-4]C-R[-1]C', v: montant - droits }, 'montant − droits'],
+    ];
     return {
       rows: [
         ['Montant transmis', eur(montant)],
@@ -701,6 +828,7 @@ Object.assign(Calc, {
         abattementConsomme > 0 ? ['Abattement déjà consommé', '– ' + eur(abattementConsomme)] : null,
         ['Part taxable', eur(taxable)],
       ].filter(Boolean),
+      exportTables: [cascadeTable('Droits de mutation (DMTG) — étape par étape', casc)],
       total: ['Droits de mutation (DMTG)', eur(droits)],
       net: ['Net transmis', eur(montant - droits)],
       note: `${typeTransmission === 'donation' ? 'Donation' : 'Succession'} — ${LIENS_DMTG[lien]}. Abattement renouvelable tous les 15 ans (donations). Barème art. 777 CGI.`
@@ -718,6 +846,12 @@ Object.assign(Calc, {
       if (D + droits > coutTotal) haut = D; else bas = D;
     }
     const droits = baremeDMTG(Math.max(0, D - ab), lien);
+    const casc = [
+      ['Coût total (donation + droits)', eur(coutTotal), coutTotal, 'saisi'],
+      ['Abattement applicable', eur(ab), ab, 'selon le lien de parenté'],
+      ['Donation nette transmise', eur(D), D, 'résolu : donation + droits(donation) = coût total'],
+      ['Droits pris en charge par le donateur', eur(droits), { f: '=R[-3]C-R[-1]C', v: droits }, 'coût total − donation nette'],
+    ];
     return {
       rows: [
         ['Coût total (donation + droits)', eur(coutTotal)],
@@ -725,6 +859,7 @@ Object.assign(Calc, {
         ['Donation nette transmise', eur(D)],
         ['Droits pris en charge par le donateur', eur(droits)],
       ],
+      exportTables: [cascadeTable('Donation « droits inclus » — étape par étape', casc)],
       total: ['Donation effective au donataire', eur(D)],
       note: "Donation « droits inclus » : le donateur règle les droits, ce qui augmente la somme réellement transmise sans surcoût fiscal (les droits payés ne sont pas eux-mêmes taxés)."
     };
@@ -762,6 +897,14 @@ Object.assign(Calc, {
     const d = fraisAcquisitionDetail(valeur, typeBien, tauxDept * 100, debours);
     const neuf = typeBien === 'neuf';
     const nomDept = (DMTO_DEPARTEMENTS.find(x => x[0] === departement) || [departement, ''])[1];
+    const casc = [
+      ['Valeur d\'acquisition hors frais', eur(valeur), valeur, 'saisie'],
+      [neuf ? 'Taxe de publicité foncière (0,715 %)' : 'Droits de mutation (' + pct(tauxDept * 100) + ')', eur(d.droits), d.droits, (neuf ? '0,715 %' : pct(tauxDept * 100)) + ' × valeur'],
+      ['Émoluments du notaire TTC', eur(d.emolTTC), d.emolTTC, 'barème réglementé par tranches + TVA 20 %'],
+      ['Contribution de sécurité immobilière', eur(d.csi), d.csi, '0,10 % × valeur'],
+      ['Débours', eur(d.debours), d.debours, 'saisis'],
+      ['= Frais d\'acquisition totaux', eur(d.total), { f: '=R[-4]C+R[-3]C+R[-2]C+R[-1]C', v: d.total }, 'droits + émoluments + CSI + débours'],
+    ];
     return {
       rows: [
         ['Type de bien', neuf ? 'Neuf / VEFA' : 'Ancien'],
@@ -774,6 +917,7 @@ Object.assign(Calc, {
         ['Débours', eur(d.debours)],
         ['Soit, en % du prix', pct(d.total / valeur * 100)],
       ].filter(Boolean),
+      exportTables: [cascadeTable('Frais d\'acquisition — étape par étape', casc)],
       total: ['Frais d\'acquisition totaux', eur(d.total)],
       note: "Émoluments réglementés (barème par tranches, TVA 20 %) + droits de mutation (ancien, taux global du département : part départementale + 1,20 % communal + frais d'assiette) ou TPF réduite 0,715 % (neuf/VEFA) + CSI + débours. Taux DGFiP au barème 2026 (mesure 2025–2028) ; primo-accédants exonérés de la hausse (saisir un taux personnalisé). Estimation hors mobilier déductible et cas particuliers."
     };
@@ -789,14 +933,22 @@ Object.assign(Calc, {
       const part = Math.min(reste, plafond - prev); if (part <= 0) break;
       impot += part * taux; reste -= part; prev = plafond; if (reste <= 0) break;
     }
-    // décote entre 1,3M et 1,4M
-    if (base <= 1400000) impot -= Math.max(0, 17500 - 0.0125 * base);
-    impot = Math.max(0, impot - reductions);
+    const impotBrut = impot;
+    const decote = (base <= 1400000) ? Math.max(0, 17500 - 0.0125 * base) : 0;   // décote entre 1,3M et 1,4M
+    impot = Math.max(0, impotBrut - decote - reductions);
+    const casc = [
+      ['Patrimoine immobilier net taxable', eur(base), base, 'saisi'],
+      ['IFI brut (barème par tranches)', eur(impotBrut), impotBrut, 'barème progressif 0,5 % → 1,5 % (dès 800 000 €)'],
+      ['− Décote (patrimoine 1,3 → 1,4 M€)', '− ' + eur(decote), decote, decote > 0 ? '17 500 € − 1,25 % × patrimoine' : 'non applicable'],
+      ['− Réductions d\'IFI (dons…)', '− ' + eur(reductions), reductions, reductions > 0 ? 'saisies' : 'aucune'],
+      ['= IFI dû', eur(impot), { f: '=MAX(0,R[-3]C-R[-2]C-R[-1]C)', v: impot }, 'IFI brut − décote − réductions'],
+    ];
     return {
       rows: [
         ['Patrimoine immobilier net taxable', eur(base)],
         reductions > 0 ? ['Réductions d\'IFI', '– ' + eur(reductions)] : null,
       ].filter(Boolean),
+      exportTables: [cascadeTable('IFI — étape par étape', casc)],
       total: ['IFI dû', eur(impot)],
       note: "Barème IFI 2025 (seuil 1 300 000 €, barème dès 800 000 €). Décote pour patrimoines entre 1,3 et 1,4 M€."
     };
@@ -903,8 +1055,25 @@ Object.assign(Calc, {
     rows.push(['Revenu foncier imposable', eur(revenuImposable)]);
     const ir = revenuImposable * (tmi / 100);
     const ps = revenuImposable * 0.172;
+    let casc;
+    if (revenuNetFoncier < 0) {
+      casc = [
+        ['Revenu net foncier (déficit)', eur(revenuNetFoncier), revenuNetFoncier, 'saisi'],
+        ['Déficit imputable sur le revenu global', eur(imputationGlobale), { f: '=MIN(-R[-1]C,' + plafond + ')', v: imputationGlobale }, 'min(déficit, ' + eur(plafond) + ')'],
+        ['Revenu foncier imposable', eur(0), 0, 'nul (année déficitaire)'],
+        ['= Imposition des revenus fonciers', eur(0), 0, 'aucune imposition cette année'],
+      ];
+    } else {
+      casc = [['Revenu net foncier', eur(revenuNetFoncier), revenuNetFoncier, 'saisi']];
+      if (imputable > 0) casc.push(['− Déficits antérieurs imputés', '− ' + eur(imputable), imputable, 'reportés des années précédentes']);
+      casc.push(['= Revenu foncier imposable', eur(revenuImposable), (imputable > 0 ? { f: '=MAX(0,R[-2]C-R[-1]C)', v: revenuImposable } : { f: '=R[-1]C', v: revenuImposable }), imputable > 0 ? 'revenu − déficits antérieurs' : 'base imposable']);
+      casc.push([`IR (TMI ${tmi} %)`, eur(ir), { f: '=R[-1]C*' + (tmi / 100), v: ir }, 'base × ' + tmi + ' %']);
+      casc.push(['Prélèvements sociaux (17,2 %)', eur(ps), { f: '=R[-2]C*0.172', v: ps }, '17,2 % × base']);
+      casc.push(['= Imposition des revenus fonciers', eur(ir + ps), { f: '=R[-2]C+R[-1]C', v: ir + ps }, 'IR + PS']);
+    }
     return {
       rows: [...rows, [`IR (TMI ${tmi}%)`, eur(ir)], ['Prélèvements sociaux (17,2%)', eur(ps)]],
+      exportTables: [cascadeTable('Revenus fonciers — étape par étape', casc)],
       total: ['Imposition des revenus fonciers', eur(ir + ps)],
       note: "Déficit foncier imputable sur le revenu global jusqu'à 10 700 € (21 400 € rénovation énergétique). Surplus reportable 10 ans sur revenus fonciers."
     };
