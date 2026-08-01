@@ -223,6 +223,8 @@
     const out = [], view = document.getElementById('view');
     if (!view) return out;
     view.querySelectorAll('.sheet .card').forEach(card => {
+      // Ignore les champs masqués (conditionnels à un autre régime : bail Jeanbrun, Denormandie, Loc'Avantages, travaux déficit…)
+      if (card.offsetParent === null || card.style.display === 'none') return;
       const lab = card.querySelector('.field-label');
       if (!lab) return;
       const sel = card.querySelector('select'), inp = card.querySelector('input');
@@ -745,8 +747,17 @@
         let dD = droitsLD(Math.max(0, part * 0.25 - abat)); if (reduc50) dD *= 0.5;
         const dS = droitsLD(Math.max(0, part - abat));
         const droitsD = dD * nb, droitsS = dS * nb;
+        const cascD = [
+          ['Valeur transmise' + (coefNP < 1 ? ' (nue-propriété)' : ''), e0(valeur * coefNP), valeur * coefNP, coefNP < 1 ? 'valeur × ' + Math.round(coefNP * 100) + ' % (nue-propriété)' : 'pleine propriété'],
+          ['− Exonération Dutreil (75 %)', '− ' + e0(valeur * coefNP * 0.75), { f: '=R[-1]C*0.75', v: valeur * coefNP * 0.75 }, '75 % de la valeur transmise'],
+          ['= Base taxable (25 %)', e0(valeur * coefNP * 0.25), { f: '=R[-2]C-R[-1]C', v: valeur * coefNP * 0.25 }, 'valeur transmise − exonération'],
+          ['Droits avec Dutreil' + (reduc50 ? ' (−50 %)' : ''), e0(droitsD), droitsD, 'barème après abattement ' + e0(abat) + '/donataire × ' + nb + (reduc50 ? ', réduction 50 %' : '')],
+          ['Droits sans Dutreil (référence)', e0(droitsS), droitsS, 'barème sur la valeur pleine'],
+          ['= Économie réalisée', e0(droitsS - droitsD), { f: '=R[-1]C-R[-2]C', v: droitsS - droitsD }, 'droits sans − droits avec'],
+        ];
         simRender(sheet, {
           title: 'Résultats',
+          exportTables: [cascadeTable('Pacte Dutreil — étape par étape', cascD)],
           rows: [
             ['Valeur transmise' + (coefNP < 1 ? ' (nue-propriété ' + Math.round(coefNP * 100) + ' %)' : ''), e0(valeur * coefNP)],
             ['Exonération Dutreil (75 %)', '– ' + e0(valeur * coefNP * 0.75)],
@@ -784,8 +795,18 @@
         const finalDirect = (valeur - impotPV) * Math.pow(1 + r, horizon);
         const finalApport = reportMaintenu ? valeur * Math.pow(1 + r, horizon) - impotPV : (valeur - impotPV) * Math.pow(1 + r, horizon);
         const gain = finalApport - finalDirect;
+        const cascA = [
+          ['Valeur des titres apportés', e0(valeur), valeur, 'saisie'],
+          ['− Prix de revient des titres', '− ' + e0(prix), prix, 'saisi'],
+          ['= Plus-value en report', e0(pv), { f: '=MAX(0,R[-2]C-R[-1]C)', v: pv }, 'valeur − prix de revient'],
+          ['Impôt différé (report)', e0(impotPV), { f: '=R[-1]C*' + taux, v: impotPV }, p2(taux * 100) + ' × plus-value'],
+          ['Capital net — apport-cession (à ' + horizon + ' ans)', e0(finalApport), finalApport, reportMaintenu ? 'valeur capitalisée − impôt différé' : 'net d\'impôt, capitalisé ' + horizon + ' ans'],
+          ['Capital net — cession directe (à ' + horizon + ' ans)', e0(finalDirect), finalDirect, '(valeur − impôt) capitalisée ' + horizon + ' ans'],
+          ['= Gain de l\'apport-cession', (gain >= 0 ? '+ ' : '− ') + e0(Math.abs(gain)), { f: '=R[-2]C-R[-1]C', v: gain }, 'apport-cession − cession directe'],
+        ];
         simRender(sheet, {
           title: 'Résultats',
+          exportTables: [cascadeTable('Apport-cession 150-0 B ter — étape par étape', cascA)],
           rows: [
             ['Plus-value en report', e0(pv)],
             ['Impôt différé', e0(impotPV)],
