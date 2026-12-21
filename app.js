@@ -1925,32 +1925,7 @@ const Screens = {
     const v = el('div', {});
     v.append(hero('MON ESPACE', 'Compte', ICON_PERSON));
     const sheet = el('div', { class: 'sheet' });
-    const name = (State.user && (State.user.user_metadata?.name)) || (State.user && State.user.email) || '—';
-    const email = (State.user && State.user.email) || '—';
-    const c = el('div', { class: 'card' });
-    c.append(el('div', { class: 'result', style: 'margin:0' }, [
-      el('div', { class: 'row' }, [el('span', { class: 'k' }, 'Nom'), el('span', { class: 'v' }, name)]),
-      el('div', { class: 'row' }, [el('span', { class: 'k' }, 'E-mail'), el('span', { class: 'v', style:'font-size:15px' }, email)]),
-      el('div', { class: 'row' }, [el('span', { class: 'k' }, 'Mode'), el('span', { class: 'v', style:'font-size:15px' }, SUPA_ON && supa ? 'Serveur sécurisé' : 'Démo local')]),
-    ]));
-    sheet.append(c);
-
-    // Abonnement
-    const b = State.billing || {};
-    const statut = b.state === 'active' ? 'Actif' : b.state === 'trial' ? 'Essai (' + (b.daysLeft || 0) + ' j restants)' : 'Aucun abonnement actif';
-    const abo = el('div', { class: 'card' });
-    const rows = [el('div', { class: 'row' }, [el('span', { class: 'k' }, 'Abonnement'), el('span', { class: 'v' }, statut)])];
-    if (b.state === 'active' && b.plan) rows.push(el('div', { class: 'row' }, [el('span', { class: 'k' }, 'Offre'), el('span', { class: 'v', style: 'font-size:15px' }, b.plan === 'immo' ? 'Immobilier' : 'Intégrale')]));
-    if (b.state === 'active' && b.periodEnd) rows.push(el('div', { class: 'row' }, [el('span', { class: 'k' }, 'Échéance'), el('span', { class: 'v', style: 'font-size:15px' }, new Date(b.periodEnd).toLocaleDateString('fr-FR'))]));
-    abo.append(el('div', { class: 'result', style: 'margin:0' }, rows));
-    sheet.append(abo);
-    if (SUPA_ON && supa && b.state === 'active') {
-      sheet.append(el('button', { class: 'btn-ghost', style: 'margin-top:4px', onclick: () => Billing.portal() }, 'Gérer / résilier mon abonnement'));
-    } else if (b.state !== 'active') {
-      sheet.append(el('button', { class: 'btn-primary', style: 'margin-top:4px;background:#12B981;color:#08362a', onclick: () => Router.go('paywall') }, 'S\'abonner'));
-    }
-    sheet.append(el('div', { class: 'hint', style: 'margin:8px 4px 4px' }, 'Sans engagement. Résiliable à tout moment et sans préavis : la résiliation prend effet à la fin de la période en cours. Tout mois commencé reste dû en intégralité (aucun remboursement au prorata).'));
-    sheet.append(el('div', { class: 'menu-item', style: 'margin-top:4px', onclick: () => Router.go('profil') }, [
+    sheet.append(el('div', { class: 'menu-item', onclick: () => Router.go('profil') }, [
       el('div', {}, [el('div', { class: 'mt', style: 'font-size:19px' }, 'Mon profil & logo'), el('div', { class: 'hint', style: 'margin:6px 0 0' }, 'Coordonnées et logo repris sur les exports PDF / Excel')]),
       el('div', { class: 'ma' })
     ]));
@@ -1958,7 +1933,6 @@ const Screens = {
       el('div', {}, [el('div', { class: 'mt', style: 'font-size:19px' }, '★ Mes simulations enregistrées'), el('div', { class: 'hint', style: 'margin:6px 0 0' }, 'Vos dossiers sauvegardés, tous simulateurs confondus')]),
       el('div', { class: 'ma' })
     ]));
-    sheet.append(el('button', { class: 'btn-ghost', style: 'margin-top:14px', onclick: () => Auth.signOut() }, 'Se déconnecter'));
     v.append(sheet);
     return v;
   },
@@ -2087,4 +2061,12 @@ $$('.bottomnav button').forEach(b => b.addEventListener('click', () => {
   else Router.reset(nav);
 }));
 
-Auth.init();
+/* Mode personnel : accès direct, tous les simulateurs débloqués,
+   sans compte ni paiement (aucun service en ligne). */
+window.addEventListener('load', () => {
+  State.user = { email: 'perso', user_metadata: { name: 'Moi' } };
+  State.billing = { allowed: true, state: 'perso', plan: 'all' };
+  State.locked = false;
+  showMain();
+  Router.reset('home');
+});
